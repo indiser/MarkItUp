@@ -1,0 +1,6 @@
+Flask
+Werkzeug
+markitdown[all]
+python-dotenv
+google-genai
+Pillow
