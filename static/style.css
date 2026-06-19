@@ -160,6 +160,8 @@
 html {
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
+  /* Prevent any element from creating horizontal scroll */
+  overflow-x: hidden;
 }
 
 body {
@@ -171,6 +173,8 @@ body {
   background-color: var(--color-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* Prevent horizontal scroll from any overflow source */
+  overflow-x: hidden;
   /* Smooth theme transition — covers background & text across the whole page */
   transition:
     background-color 0.3s ease,
@@ -205,12 +209,17 @@ a {
   max-width: 1200px;
   margin: 0 auto;
   padding: 0 var(--space-6);
+  /* Prevent content from ever creating horizontal scroll */
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .app-container {
   max-width: 900px;
   margin: 0 auto;
   padding: var(--space-8) var(--space-6);
+  box-sizing: border-box;
+  width: 100%;
 }
 
 /* ─── 4. REVEAL ANIMATIONS ──────────────────────────────────────────────── */
@@ -365,6 +374,9 @@ a {
   grid-template-columns: 1fr 1fr;
   gap: var(--space-16);
   align-items: center;
+  /* Prevent hero from ever overflowing horizontally */
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .hero__content {
@@ -390,7 +402,7 @@ a {
 }
 
 .hero__headline {
-  font-size: var(--text-5xl);
+  font-size: clamp(2rem, 5vw, var(--text-5xl));
   font-weight: var(--font-extrabold);
   line-height: 1.1;
   letter-spacing: -0.03em;
@@ -483,6 +495,9 @@ a {
   border-radius: var(--radius-2xl);
   box-shadow: var(--shadow-xl);
   position: relative;
+  /* Prevent diagram from ever overflowing its container */
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .flow-sources {
@@ -562,6 +577,32 @@ a {
 @keyframes arrowPulse {
   0%, 100% { opacity: 0.5; transform: translateX(0); }
   50%       { opacity: 1;   transform: translateX(4px); }
+}
+
+/* Downward-pointing pulse — used when diagram stacks vertically on mobile */
+@keyframes arrowPulseDown {
+  0%, 100% { opacity: 0.5; transform: translateY(0); }
+  50%       { opacity: 1;   transform: translateY(4px); }
+}
+
+/* Vertical arrow variant — used when flow diagram is stacked vertically */
+.flow-arrow--vertical {
+  flex-direction: column;
+  align-items: center;
+}
+
+.flow-arrow--vertical .flow-arrow__head {
+  animation: arrowPulseDown 2s ease-in-out infinite;
+}
+
+@keyframes arrowPulseDown {
+  0%, 100% { opacity: 0.5; transform: translateY(0); }
+  50%       { opacity: 1;   transform: translateY(4px); }
+}
+
+/* SVG inside arrow head — points right by default; rotated via class for down direction */
+.flow-arrow--vertical .flow-arrow__head svg {
+  transform: rotate(90deg);
 }
 
 .flow-output__card {
@@ -1224,6 +1265,8 @@ a {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* Prevent extremely long descriptions from overflowing on mobile */
+  max-width: 100%;
 }
 
 .action-btn__arrow {
@@ -1786,8 +1829,9 @@ a {
   }
 }
 
-/* ── 18b. Collapse hero to single column (≤1024px / tablet) ───────────── */
+/* ── 18b. Laptop / Tablet Large (≤1024px) ─────────────────────────────── */
 @media (max-width: 1024px) {
+  /* Hero switches to single-column with content first, illustration below */
   .hero__inner {
     grid-template-columns: 1fr;
     gap: var(--space-10);
@@ -1799,17 +1843,18 @@ a {
   .hero__cta { justify-content: center; }
   .hero__stats { justify-content: center; }
 
-  /* Illustration comes first visually at tablet */
-  .hero__illustration { order: -1; }
+  /* Content stays first (natural DOM order), illustration second */
+  .hero__content   { order: 1; }
+  .hero__illustration { order: 2; }
 
-  /* Flow diagram stays horizontal at tablet */
+  /* Flow diagram stays horizontal at tablet, capped to container */
   .flow-diagram {
     flex-direction: row;
+    flex-wrap: nowrap;
     gap: var(--space-4);
     justify-content: center;
-    /* Prevent diagram from breaking out of its column */
     max-width: 100%;
-    overflow: hidden;
+    overflow: visible;
   }
 
   /* Dashboard stacks at tablet */
@@ -1818,9 +1863,23 @@ a {
   }
 }
 
-/* ── 18c. Mobile (≤768px) ─────────────────────────────────────────────── */
+/* ── 18c. Tablet (768px–1023px) ───────────────────────────────────────── */
+@media (max-width: 1023px) and (min-width: 769px) {
+  /* Reduce flow diagram gaps slightly to fit */
+  .flow-diagram {
+    gap: var(--space-3);
+    padding: var(--space-6);
+  }
+
+  /* Slightly reduce format grid min size to fit 2 columns */
+  .formats-categories {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+}
+
+/* ── 18d. Mobile (≤768px) ─────────────────────────────────────────────── */
 @media (max-width: 768px) {
-  /* Hero */
+  /* Hero padding reduced */
   .hero {
     padding: var(--space-12) 0 var(--space-8);
   }
@@ -1838,17 +1897,17 @@ a {
   .section-title    { font-size: var(--text-2xl); }
   .section-subtitle { font-size: var(--text-base); }
 
-  /* App container */
+  /* App container gets tighter horizontal padding */
   .app-container {
     padding: var(--space-6) var(--space-4);
   }
 
-  /* Dropzone */
+  /* Dropzone: reduce vertical padding, keep it spacious */
   .dropzone {
     padding: var(--space-8) var(--space-4);
   }
 
-  /* Dropzone formats text: allow wrapping, prevent overflow */
+  /* Prevent formats string from overflowing */
   .dropzone__formats {
     word-break: break-word;
     overflow-wrap: anywhere;
@@ -1860,17 +1919,12 @@ a {
     min-height: 44px;
   }
 
-  /* Hide version badge to free navbar space */
+  /* Hide version badge to free navbar space at 768px */
   .navbar__badge { display: none; }
 
-  /* Format categories: single column */
+  /* Format categories: 2-column at 768px */
   .formats-categories {
-    grid-template-columns: 1fr;
-  }
-
-  /* Why cards: single column */
-  .why-cards {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   }
 
   /* Footer */
@@ -1880,13 +1934,15 @@ a {
   }
 
   .site-footer__links {
-    flex-direction: column;
-    gap: var(--space-6);
+    flex-direction: row;
+    gap: var(--space-8);
+    flex-wrap: wrap;
   }
 
   .site-footer__bottom {
     flex-direction: column;
     align-items: flex-start;
+    gap: var(--space-3);
   }
 
   /* Action button sub-description: allow it to wrap on mobile */
@@ -1899,6 +1955,12 @@ a {
   /* Preview panel: reduce max-height so it doesn't dwarf the viewport */
   .preview-content {
     max-height: 55vh;
+  }
+
+  /* Preview panel header: stack on narrow viewports */
+  .preview-panel__header {
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
 
   /* Modal: tighter padding so content fits narrow screens */
@@ -1915,9 +1977,17 @@ a {
     padding: var(--space-4);
     font-size: var(--text-xs);
   }
+
+  /* File name should not overflow its card */
+  .file-card__name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
 }
 
-/* ── 18d. Small mobile (≤480px) ──────────────────────────────────────── */
+/* ── 18e. Mobile Small (≤480px) ──────────────────────────────────────── */
 @media (max-width: 480px) {
   /* Fluid headline that scales smoothly from 320px up */
   .hero__headline {
@@ -1939,6 +2009,7 @@ a {
   .hero__stats {
     flex-direction: column;
     gap: var(--space-3);
+    align-items: center;
   }
 
   .hero__stat-divider {
@@ -1946,27 +2017,42 @@ a {
     height: 1px;
   }
 
-  /* Flow diagram: stack vertically */
+  /* Flow diagram: stack vertically on small mobile */
   .flow-diagram {
     flex-direction: column;
     align-items: center;
     padding: var(--space-5);
-    gap: var(--space-3);
+    gap: var(--space-4);
   }
 
-  /* Rotate arrow to point downward when diagram is stacked */
+  /* When diagram is vertical, reorient the arrow to point downward naturally.
+     We use a nested flex column to achieve a down-pointing arrow
+     WITHOUT rotating the whole element (which makes label text sideways). */
   .flow-arrow {
+    flex-direction: column;
+    align-items: center;
+    transform: none; /* explicitly cancel any inherited rotation */
+  }
+
+  .flow-arrow__line {
+    /* Vertical line stays the same — it already points down */
+    height: 32px;
+  }
+
+  /* Arrow head SVG: rotate so the > becomes a ˅ */
+  .flow-arrow__head svg {
     transform: rotate(90deg);
+    display: block;
   }
 
-  /* Prevent rotated arrow's horizontal pulse from causing layout shift */
+  /* Downward pulse animation for arrow head in vertical layout */
   .flow-arrow__head {
-    animation: none;
+    animation: arrowPulseDown 2s ease-in-out infinite;
   }
 
-  /* Scale down the output card so it fits narrow screens */
+  /* Scale output card to fit narrow screens, never exceed viewport */
   .flow-output__card {
-    width: min(180px, 85vw);
+    width: min(180px, 80vw);
   }
 
   /* Preview panel header: stack title and controls */
@@ -1978,34 +2064,43 @@ a {
   .preview-panel__controls {
     width: 100%;
     justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
-  /* Hide "Expand" and "Close" text labels on very small screens,
-     keep icons only — prevents overflow without breaking functionality */
+  /* Hide text labels on very small screens to prevent overflow */
   .preview-ctrl-btn span {
     display: none;
   }
 
-  /* Navbar: reduce gap so logo + toggle + GitHub fit at 320px */
+  /* Navbar: reduce gap so logo + toggle + GitHub all fit at 320px */
   .navbar__inner {
     padding: 0 var(--space-4);
     gap: var(--space-2);
+    height: 56px;
   }
 
   .navbar__actions {
     gap: var(--space-2);
+    flex-shrink: 0;
   }
 
-  /* Shrink the GitHub link text on the smallest screens */
+  /* Theme toggle: hide text label, keep icon only */
+  .theme-toggle__label {
+    display: none;
+  }
+
+  /* GitHub link: icon only on small screens */
   .navbar__link {
     padding: var(--space-2);
-    font-size: 0; /* hide text, keep icon */
+    font-size: 0;
     gap: 0;
   }
 
   .navbar__link svg {
-    /* Icon stays visible */
     font-size: initial;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
   }
 
   /* Action buttons: ensure 44px minimum touch target */
@@ -2020,9 +2115,31 @@ a {
     text-align: right;
     max-width: 60%;
   }
+
+  /* Format categories: always single column on small mobile */
+  .formats-categories {
+    grid-template-columns: 1fr;
+  }
+
+  /* Why cards: single column */
+  .why-cards {
+    grid-template-columns: 1fr;
+  }
+
+  /* Footer links: stack vertically */
+  .site-footer__links {
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  /* Status banner: allow text to wrap */
+  .status-banner {
+    flex-wrap: wrap;
+    font-size: var(--text-xs);
+  }
 }
 
-/* ── 18e. Very small mobile (≤375px) ─────────────────────────────────── */
+/* ── 18f. Very small mobile (≤375px) ─────────────────────────────────── */
 @media (max-width: 375px) {
   /* Tighter app container */
   .app-container {
@@ -2052,9 +2169,14 @@ a {
     white-space: normal;
   }
 
-  /* Hero stats: reduce strong font-size */
+  /* Hero stats: reduce font-size */
   .hero__stat strong {
     font-size: var(--text-lg);
+  }
+
+  /* Headline: tighter clamp for 320px */
+  .hero__headline {
+    font-size: clamp(1.375rem, 8vw, 1.75rem);
   }
 
   /* Format category: tighter padding */
@@ -2087,9 +2209,82 @@ a {
   .modal__content {
     padding: var(--space-3);
   }
+
+  /* Navbar: absolute minimum for 320px */
+  .navbar__inner {
+    padding: 0 var(--space-3);
+  }
+
+  /* Theme toggle: reduce padding */
+  .theme-toggle {
+    padding: 5px 8px;
+  }
+
+  /* Navbar logo text: allow shrink */
+  .navbar__logo-text {
+    font-size: var(--text-base);
+  }
+
+  /* Dashboard grid: ensure columns are single */
+  .dashboard__grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Action btn: reduce icon size slightly */
+  .action-btn__icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Flow diagram output card: even narrower for 320px */
+  .flow-output__card {
+    width: min(160px, 78vw);
+  }
+
+  /* Flow sources: reduce file item padding */
+  .flow-file {
+    padding: var(--space-1) var(--space-2);
+    font-size: 10px;
+  }
+
+  .flow-file__icon {
+    width: 26px;
+    height: 26px;
+  }
 }
 
-/* ── 18f. Landscape on short viewports (phones in landscape) ──────────── */
+/* ── 18g. Extra small (≤320px) ────────────────────────────────────────── */
+@media (max-width: 320px) {
+  /* Absolute minimum headline size */
+  .hero__headline {
+    font-size: 1.25rem;
+  }
+
+  /* Reduce section padding to near-zero horizontal */
+  .section-container,
+  .app-container {
+    padding-left: var(--space-2);
+    padding-right: var(--space-2);
+  }
+
+  /* Status banner icon: hide on 320px to save space */
+  .status-banner__icon {
+    display: none;
+  }
+
+  /* Flow file label text: hide to prevent overflow */
+  .flow-file span {
+    display: none;
+  }
+
+  /* Navbar: ultra-compact */
+  .navbar__inner {
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+  }
+}
+
+/* ── 18h. Landscape on short viewports (phones in landscape) ──────────── */
 @media (max-height: 500px) and (orientation: landscape) {
   /* Keep hero compact so user can reach the upload zone quickly */
   .hero {
