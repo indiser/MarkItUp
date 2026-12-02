@@ -4,3 +4,4 @@ markitdown[all]
 Pillow
 rapidocr-onnxruntime
 flask-limiter
+gunicorn
