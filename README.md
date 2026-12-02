@@ -2,7 +2,7 @@
 
 # MarkItUp
 
-**Convert PDFs, Office documents, images, audio, and 20+ file formats to pristine Markdown with AI-powered OCR.**
+**Convert PDFs, Office documents, images, and 20+ file formats to pristine Markdown with local AI-powered OCR.**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat-square&logo=python)](https://www.python.org/downloads/)
 [![Flask 3.0+](https://img.shields.io/badge/Flask-3.0%2B-green?style=flat-square&logo=flask)](https://flask.palletsprojects.com/)
@@ -17,12 +17,12 @@
 ## 🚀 Features
 
 ✨ **Unified Conversion Engine**
-- Single API for 25+ file formats (PDF → MD, DOCX → MD, JPG → MD, etc.)
+- Single API for 20+ file formats (PDF → MD, DOCX → MD, JPG → MD, etc.)
 - Smart format detection with fallback handling
 
-🤖 **AI-Powered Image OCR**
-- Google Gemini 2.0 Flash extracts text with context preservation
-- Graceful degradation on quota exceeded (shows helpful message)
+🤖 **Local Image OCR — No API Key Required**
+- RapidOCR (ONNX Runtime) runs fully offline on your machine
+- No quota limits, no external calls, no billing
 - Supports: JPG, PNG, GIF, BMP, WEBP
 
 ⚡ **Modern Web Interface**
@@ -33,10 +33,11 @@
 - Scroll-reveal animations with IntersectionObserver
 
 🔒 **Privacy & Security**
-- Files processed locally (not sent to third parties except for Gemini OCR if enabled)
-- Automatic cleanup of temp files after conversion
+- All processing is fully local — no files leave your machine
+- In-memory conversion (no temp files written to disk)
 - Secure filename validation (Werkzeug)
-- 100MB upload limit (configurable)
+- 25MB upload limit (configurable)
+- Rate limiting: 10 requests/minute per IP on conversion endpoints
 
 ---
 
@@ -44,13 +45,14 @@
 
 | Category | Formats |
 |----------|---------|
-| **Documents** | PDF, DOCX, DOC, EPUB, TXT |
+| **Documents** | PDF, DOCX, EPUB, TXT |
 | **Presentations** | PPTX |
 | **Spreadsheets** | XLSX, XLS, CSV |
 | **Data & Markup** | JSON, XML, HTML, HTM |
 | **Images** | JPG, JPEG, PNG, GIF, BMP, WEBP *(+ OCR)* |
-| **Audio** | MP3, WAV, M4A, FLAC |
 | **Archives** | ZIP, MSG (Outlook) |
+
+> **Note:** `.doc` (legacy Word) and audio formats (`mp3`, `wav`, `m4a`, `flac`) are not supported.
 
 ---
 
@@ -59,9 +61,10 @@
 **Backend:**
 - **Framework**: Flask 3.0+ (lightweight, production-ready)
 - **Document Processing**: [Microsoft MarkItDown](https://github.com/microsoft/markitdown) (AI-aware format parsing)
-- **Image OCR**: [Google Generative AI SDK](https://github.com/google-gemini/generative-ai-python) with Gemini 2.0 Flash
+- **Image OCR**: [RapidOCR](https://github.com/RapidAI/RapidOCR) via ONNX Runtime (fully offline)
 - **File Handling**: Werkzeug (secure uploads + MIME detection)
-- **Config Management**: python-dotenv (12-factor app pattern)
+- **Rate Limiting**: Flask-Limiter (10 req/min per IP)
+- **Proxy Support**: Werkzeug ProxyFix (Render/reverse-proxy compatible)
 
 **Frontend:**
 - **Markup**: HTML5 semantic structure with ARIA labels
@@ -71,9 +74,9 @@
 
 **Infrastructure:**
 - **Python**: 3.10+ (type hints, pattern matching)
-- **Upload Limit**: 100MB (configurable in `app.py`)
-- **Temp Storage**: `./tmp/` with auto-cleanup on completion
-- **Error Handling**: Graceful fallbacks for quota/rate limits
+- **Upload Limit**: 25MB (configurable in `app.py`)
+- **Processing**: In-memory (no temp files)
+- **Error Handling**: Structured `ApiError` with HTTP status codes
 
 ---
 
@@ -84,6 +87,7 @@
 Python 3.10+
 pip or uv
 ```
+
 ### Installation
 
 1. **Setup environment:**
@@ -101,19 +105,13 @@ pip or uv
    pip install 'markitdown[all]'
    ```
 
-3. **Configure Gemini 2.0 Flash (optional, for image OCR):**
-   ```bash
-   cat > .env << EOF
-   GOOGLE_API_KEY=your_api_key_here
-   EOF
-   ```
-   Get free key at: https://ai.google.dev/
-
-4. **Run:**
+3. **Run:**
    ```bash
    python app.py
    # → http://127.0.0.1:5000
    ```
+
+> No `.env` or API key needed — OCR runs fully offline via RapidOCR.
 
 ---
 
@@ -124,20 +122,31 @@ Render web interface with embedded format list.
 
 ---
 
+### `GET /health`
+Health check endpoint.
+
+**Response:**
+```json
+{ "ok": true }
+```
+
+---
+
 ### `GET /api/formats`
-List all supported file formats.
+List all supported file formats and upload limit.
 
 **Response:**
 ```json
 {
-  "formats": ["pdf", "docx", "xlsx", "jpg", "png", ...]
+  "formats": ["pdf", "docx", "xlsx", "jpg", "png", ...],
+  "max_mb": 25
 }
 ```
 
 ---
 
 ### `POST /api/preview`
-Generate markdown preview (first 2000 characters).
+Generate markdown preview (first 2000 characters). Rate limited to **10 req/min**.
 
 **Request:**
 ```
@@ -159,15 +168,18 @@ multipart/form-data
 }
 ```
 
-**HTTP Codes:** 
+**HTTP Codes:**
 - 200: Success
 - 400: Missing/invalid file
-- 500: Conversion error
+- 413: File too large
+- 422: Conversion failed
+- 429: Rate limit exceeded
+- 502: OCR engine error
 
 ---
 
 ### `POST /api/convert`
-Full conversion with downloadable markdown file.
+Full conversion with downloadable markdown file. Rate limited to **10 req/min**.
 
 **Request:**
 ```
@@ -178,7 +190,7 @@ multipart/form-data
 **Response (Success):**
 - **Status**: 200
 - **Content-Type**: `text/markdown`
-- **Body**: Binary markdown file (`.md` extension)
+- **Body**: Markdown file (`.md` extension)
 - **Headers**: `Content-Disposition: attachment`
 
 **Response (Error):**
@@ -194,16 +206,13 @@ Upload
   ↓
 Validate (extension, size)
   ↓
-Save to ./tmp/
+Read into memory
   ↓
 Is Image?
-  ├─ YES: Gemini 2.0 Flash OCR
-  │       (+ quota fallback)
+  ├─ YES: RapidOCR (local ONNX)
   └─ NO: MarkItDown conversion
   ↓
 Stream .md download
-  ↓
-Cleanup ./tmp/
 ```
 
 ---
@@ -211,15 +220,14 @@ Cleanup ./tmp/
 ## 🏗️ Project Structure
 
 ```
-markitdown-web/
-├── app.py                    # Flask app (300 lines)
+MarkItUp/
+├── app.py                    # Flask app
 │                             # ├─ Config & initialization
-│                             # ├─ Image OCR via Gemini 2.0
-│                             # └─ 3 API endpoints + helpers
+│                             # ├─ RapidOCR image processing
+│                             # ├─ Rate limiting (Flask-Limiter)
+│                             # └─ 4 endpoints: /, /health, /api/preview, /api/convert
 │
 ├── requirements.txt          # Dependencies
-├── .env                      # Configuration (GOOGLE_API_KEY)
-├── .env.example             # Template
 │
 ├── templates/
 │   └── index.html           # SPA (500+ lines)
@@ -231,50 +239,36 @@ markitdown-web/
 │                             # ├─ Live markdown preview panel
 │                             # └─ Fullscreen expand modal
 │
-├── static/
-│   ├── style.css            # Responsive design (400 lines)
-│   │                         # ├─ Dark/light theme via :root
-│   │                         # ├─ Mobile-first breakpoints
-│   │                         # ├─ Flexbox/Grid layouts
-│   │                         # ├─ Animation keyframes
-│   │                         # └─ Accessibility (focus states, contrast)
-│   │
-│   └── script.js            # Vanilla JS logic (400+ lines)
-│                             # ├─ File upload handlers
-│                             # ├─ Fetch API calls (/api/*)
-│                             # ├─ Drag-and-drop events
-│                             # ├─ Progress visualization
-│                             # ├─ Theme persistence (localStorage)
-│                             # ├─ Clipboard API
-│                             # └─ Scroll reveal animations
-│
-└── tmp/                      # Temp uploads (auto-created, auto-cleaned)
+└── static/
+    ├── style.css            # Responsive design (400 lines)
+    │                         # ├─ Dark/light theme via :root
+    │                         # ├─ Mobile-first breakpoints
+    │                         # ├─ Flexbox/Grid layouts
+    │                         # ├─ Animation keyframes
+    │                         # └─ Accessibility (focus states, contrast)
+    │
+    └── script.js            # Vanilla JS logic (400+ lines)
+                              # ├─ File upload handlers
+                              # ├─ Fetch API calls (/api/*)
+                              # ├─ Drag-and-drop events
+                              # ├─ Progress visualization
+                              # ├─ Theme persistence (localStorage)
+                              # ├─ Clipboard API
+                              # └─ Scroll reveal animations
 ```
 
 ---
 
 ## 🔐 Configuration
 
-### Environment Variables
-
-```env
-# Required for image OCR
-GOOGLE_API_KEY=sk-xxx...
-
-# Optional (override defaults)
-MAX_UPLOAD_SIZE_MB=100        # Default: 100MB
-TEMP_FOLDER=./tmp             # Default: ./tmp
-```
-
 ### Runtime Tuning (app.py)
 
 ```python
 # Adjust upload limit
-app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB
-
-# Change temp folder
-UPLOAD_FOLDER = Path(__file__).parent / 'tmp'
+MAX_UPLOAD_MB = 25  # change this value
 ```
+
+No environment variables or `.env` file required.
 
 ---
 
@@ -283,10 +277,11 @@ UPLOAD_FOLDER = Path(__file__).parent / 'tmp'
 | Problem | Solution |
 |---------|----------|
 | **Port 5000 in use** | Change: `app.run(port=5001)` in app.py |
-| **Gemini quota exceeded** | Enable billing: https://console.cloud.google.com/billing |
 | **MarkItDown converters missing** | `pip install 'markitdown[all]'` |
-| **File upload fails** | Check: size < 100MB, format supported, write permissions on `tmp/` |
-| **Preview shows "quota exceeded"** | Switch `GOOGLE_API_KEY` or wait 24h for free tier reset |
+| **File upload fails** | Check: size < 25MB, format supported |
+| **OCR returns empty text** | Ensure image is clear and not corrupted |
+| **429 Too Many Requests** | Wait 1 minute — rate limit is 10 req/min per IP |
+| **ZIP extraction error** | Ensure ZIP is valid and unpacked size < 100MB |
 
 ---
 
@@ -300,6 +295,9 @@ FLASK_ENV=development FLASK_DEBUG=1 python app.py
 
 ### Test Endpoints
 ```bash
+# Health check
+curl http://localhost:5000/health
+
 # Preview
 curl -X POST -F "file=@doc.pdf" http://localhost:5000/api/preview | jq
 
@@ -309,7 +307,7 @@ curl -X POST -F "file=@doc.pdf" \
   http://localhost:5000/api/convert
 
 # Formats list
-curl http://localhost:5000/api/formats | jq .formats
+curl http://localhost:5000/api/formats | jq .
 ```
 
 ### Code Quality
@@ -332,9 +330,8 @@ flake8 app.py --max-line-length=100
 - [ ] Scheduled conversions (convert at specific time)
 
 #### Phase 2: Multi-LLM & Resilience (Q2 2026)
-- [ ] Claude 3.5 Sonnet fallback (higher OCR accuracy)
+- [ ] Optional Gemini / Claude / GPT-4o OCR for higher accuracy
 - [ ] Provider abstraction layer (easy vendor switching)
-- [ ] OpenAI GPT-4o as secondary OCR option
 - [ ] Automatic provider failover on quota/error
 
 #### Phase 3: Advanced Document Processing (Q3 2026)
@@ -344,6 +341,7 @@ flake8 app.py --max-line-length=100
   - Handwriting recognition
 - [ ] PDF layout detection (preserve columns, headers)
 - [ ] Post-processing: clean markdown linting
+- [ ] Audio transcription support (Whisper)
 
 #### Phase 4: Database & Analytics (Q3-Q4 2026)
 - [ ] PostgreSQL for conversion history
@@ -422,8 +420,9 @@ We welcome contributions! Please:
 - **MarkItUp**: MIT License
 - **Dependencies**:
   - [Microsoft MarkItDown](https://github.com/microsoft/markitdown) — MIT
-  - [Google Generative AI SDK](https://github.com/google-gemini/generative-ai-python) — Apache 2.0
+  - [RapidOCR](https://github.com/RapidAI/RapidOCR) — Apache 2.0
   - [Flask](https://flask.palletsprojects.com/) — BSD-3-Clause
+  - [Flask-Limiter](https://flask-limiter.readthedocs.io/) — MIT
 
 ---
 
@@ -437,7 +436,7 @@ We welcome contributions! Please:
 
 **Made with ❤️ by MarkItUp Contributors**
 
-*Powered by Microsoft MarkItDown + Google Gemini 2.0 Flash*
+*Powered by Microsoft MarkItDown + RapidOCR (ONNX Runtime)*
 
 [⬆ Back to Top](#markitup--document-to-markdown-converter)
 

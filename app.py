@@ -1,239 +1,166 @@
 from flask import Flask, render_template, request, send_file, jsonify
 from werkzeug.utils import secure_filename
+from werkzeug.exceptions import HTTPException
 from pathlib import Path
 import io
-import os
-import shutil
-from dotenv import load_dotenv
-import google.genai as genai
-from markitdown import MarkItDown
-
-# Load environment variables from .env file
-load_dotenv()
+from markitdown import MarkItDown, StreamInfo
+from PIL import Image
+import numpy as np
+from rapidocr_onnxruntime import RapidOCR
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
+import zipfile
 
 app = Flask(__name__)
 
-# Configuration
-UPLOAD_FOLDER = Path(__file__).parent / 'tmp'
+MAX_UPLOAD_MB = 25
+app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_MB * 1024 * 1024
+
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)   # Render sits behind proxy
+limiter = Limiter(get_remote_address, app=app, storage_uri="memory://")
+
 IMAGE_EXTENSIONS = {'jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'}
+# Removed: doc (markitdown cannot read old .doc), audio (needs extra deps + network)
 ALLOWED_EXTENSIONS = {
-    'pdf', 'docx', 'doc', 'pptx', 'xlsx', 'xls', 'csv', 'json', 'xml',
-    'html', 'htm', 'txt', 'epub', 'msg', 'zip', 'jpg', 'jpeg', 'png', 'gif',
-    'bmp', 'webp', 'mp3', 'wav', 'm4a', 'flac'
-}
+    'pdf', 'docx', 'pptx', 'xlsx', 'xls', 'csv', 'json', 'xml',
+    'html', 'htm', 'txt', 'epub', 'msg', 'zip',
+} | IMAGE_EXTENSIONS
 
-app.config['UPLOAD_FOLDER'] = str(UPLOAD_FOLDER)
-app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max file size
 
-# Initialize Gemini 2.0 Flash for image OCR only
-gemini_client = None
-google_api_key = os.getenv('GOOGLE_API_KEY', '')
+ocr_engine = RapidOCR()
 
-if google_api_key:
+def ocr_image_bytes(data):
     try:
-        gemini_client = genai.Client(api_key=google_api_key)
-        print("✓ Gemini 2.0 Flash initialized for image OCR")
+        with Image.open(io.BytesIO(data)) as img:
+            arr = np.array(img.convert('RGB'))
+        result, _ = ocr_engine(arr)
+        if not result:
+            return ''
+        return '\n'.join(line[1] for line in result)
     except Exception as e:
-        print(f"Warning: Failed to initialize Gemini: {e}")
-else:
-    print("Note: No GOOGLE_API_KEY found. Image OCR will not be available.")
+        print(f"OCR error: {e}")
+        raise ApiError(f'OCR failed: {str(e)[:200]}', 502)
 
-# Initialize MarkItDown for non-image files
+
 md = MarkItDown()
 
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
-def cleanup_temp_folder():
-    """Delete temporary folder and all its contents"""
-    if UPLOAD_FOLDER.exists():
-        shutil.rmtree(UPLOAD_FOLDER)
+
+def get_ext(filename):
+    return filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
 
 
 def allowed_file(filename):
-    """Check if file extension is allowed"""
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+    return get_ext(filename) in ALLOWED_EXTENSIONS
 
 
 def is_image_file(filename):
-    """Check if file is an image"""
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in IMAGE_EXTENSIONS
+    return get_ext(filename) in IMAGE_EXTENSIONS
 
 
 def get_supported_formats():
-    """Return list of supported file formats"""
-    return sorted(list(ALLOWED_EXTENSIONS))
+    return sorted(ALLOWED_EXTENSIONS)
 
-
-def ocr_image_with_gemini(filepath):
-    """Extract text from image using Gemini 2.0 Flash"""
-    if not gemini_client:
-        return None
-    
-    try:
-        from PIL import Image
-        
-        # Open and prepare the image
-        image = Image.open(filepath)
-        
+def file_to_markdown():
+    """Read upload from request, return (stem, markdown). Raises ApiError."""
+    if get_ext(filename) == 'zip':
         try:
-            # Call Gemini API with vision capability
-            response = gemini_client.models.generate_content(
-                model="gemini-2.0-flash",
-                contents=[
-                    image,
-                    "Extract all text from this image. Be thorough and preserve formatting where possible."
-                ]
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if sum(i.file_size for i in z.infolist()) > 100 * 1024 * 1024:
+                    raise ApiError('Archive too large when unpacked', 413)
+        except zipfile.BadZipFile:
+            raise ApiError('Invalid ZIP file', 400)
+    
+    file = request.files.get('file')
+    if not file or not file.filename:
+        raise ApiError('No file selected', 400)
+    if not allowed_file(file.filename):
+        raise ApiError('File type not supported', 400)
+
+    filename = secure_filename(file.filename)
+    if not filename or '.' not in filename:
+        raise ApiError('Invalid filename', 400)
+
+    stem = Path(filename).stem
+    ext = '.' + get_ext(filename)
+    data = file.read()
+
+    if is_image_file(filename):
+        text = ocr_image_bytes(data)
+    else:
+        try:
+            result = md.convert_stream(
+                io.BytesIO(data),
+                stream_info=StreamInfo(extension=ext, filename=filename),
             )
-            return response.text
-        finally:
-            # Always close the image to release the file lock
-            image.close()
-    except Exception as e:
-        error_msg = str(e)
-        # Check for quota exceeded errors (429)
-        if "429" in error_msg or "quota" in error_msg.lower():
-            print(f"Gemini quota exceeded. OCR not available for this image.")
-            return None
-        else:
-            print(f"Error during Gemini OCR: {e}")
-            return None
+            text = result.text_content
+        except Exception as e:
+            print(f"MarkItDown error: {e}")
+            raise ApiError(f'Could not convert file: {str(e)[:200]}', 422)
+
+    if not text or not text.strip():
+        text = f"# {stem}\n\n*No extractable content found.*\n"
+    return stem, text
+
+
+@app.errorhandler(ApiError)
+def handle_api_error(e):
+    return jsonify({'error': e.message}), e.status
+
+
+@app.errorhandler(413)
+def too_large(e):
+    return jsonify({'error': f'File too large (max {MAX_UPLOAD_MB}MB)'}), 413
+
+
+@app.errorhandler(Exception)
+def handle_unexpected(e):
+    if isinstance(e, HTTPException):
+        return jsonify({'error': e.description}), e.code
+    print(f"Unhandled error: {e}")
+    return jsonify({'error': f'Server error: {str(e)[:200]}'}), 500
 
 
 @app.route('/')
 def index():
-    """Render the main page"""
-    formats = get_supported_formats()
-    return render_template('index.html', formats=formats)
+    return render_template('index.html', formats=get_supported_formats())
 
 
 @app.route('/api/formats', methods=['GET'])
 def formats():
-    """Return supported file formats as JSON"""
-    return jsonify({'formats': get_supported_formats()})
+    return jsonify({'formats': get_supported_formats(), 'max_mb': MAX_UPLOAD_MB})
 
 
 @app.route('/api/convert', methods=['POST'])
+@limiter.limit("10 per minute")
 def convert():
-    """Convert uploaded file to markdown"""
-    try:
-        # Check if file is in request
-        if 'file' not in request.files:
-            return jsonify({'error': 'No file provided'}), 400
-        
-        file = request.files['file']
-        
-        if file.filename == '':
-            return jsonify({'error': 'No file selected'}), 400
-        
-        if not allowed_file(file.filename):
-            return jsonify({'error': f'File type not supported. Allowed types: {", ".join(ALLOWED_EXTENSIONS)}'}), 400
-        
-        # Create temp folder, save uploaded file
-        UPLOAD_FOLDER.mkdir(exist_ok=True)
-        filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        file.save(filepath)
-        
-        try:
-            markdown_content = ""
-            
-            # Handle images with Gemini OCR
-            if is_image_file(filename):
-                markdown_content = ocr_image_with_gemini(filepath)
-                if not markdown_content:
-                    markdown_content = f"# {Path(filename).stem}\n\n"
-                    markdown_content += f"**File:** {filename}\n"
-                    markdown_content += f"**Type:** {Path(filename).suffix.lower()}\n\n"
-                    markdown_content += "**Note:** Image OCR service temporarily unavailable (quota exceeded). Please try again later or enable billing on your Google Cloud project.\n"
-            else:
-                # Use MarkItDown for other file types
-                result = md.convert(filepath)
-                markdown_content = result.text_content
-
-                if not markdown_content or markdown_content.strip() == '':
-                    markdown_content = f"# {Path(filename).stem}\n\n"
-                    markdown_content += f"**File:** {filename}\n"
-                    markdown_content += f"**Type:** {Path(filename).suffix.lower()}\n\n"
-                    
-                    # Add metadata if available
-                    if hasattr(result, 'metadata') and result.metadata:
-                        markdown_content += "## Metadata\n\n"
-                        for key, value in result.metadata.items():
-                            markdown_content += f"- **{key}:** {value}\n"
-                    else:
-                        markdown_content += "*No extractable content found in this file.*\n"
-            
-            # Return markdown as downloadable file
-            output = io.BytesIO()
-            output.write(markdown_content.encode('utf-8'))
-            output.seek(0)
-            
-            # Generate output filename with same name but .md extension
-            output_filename = Path(filename).stem + '.md'
-            
-            return send_file(
-                output,
-                mimetype='text/markdown',
-                as_attachment=True,
-                download_name=output_filename
-            )
-        
-        finally:
-            # Clean up temp folder completely
-            cleanup_temp_folder()
-    
-    except Exception as e:
-        return jsonify({'error': f'Conversion error: {str(e)}'}), 500
+    stem, text = file_to_markdown()
+    return send_file(
+        io.BytesIO(text.encode('utf-8')),
+        mimetype='text/markdown',
+        as_attachment=True,
+        download_name=stem + '.md',
+    )
 
 
 @app.route('/api/preview', methods=['POST'])
+@limiter.limit("10 per minute")
 def preview():
-    """Get preview of markdown conversion"""
-    try:
-        if 'file' not in request.files:
-            return jsonify({'error': 'No file provided'}), 400
-        
-        file = request.files['file']
-        
-        if file.filename == '':
-            return jsonify({'error': 'No file selected'}), 400
-        
-        if not allowed_file(file.filename):
-            return jsonify({'error': f'File type not supported'}), 400
-        
-        # Create temp folder, save uploaded file
-        UPLOAD_FOLDER.mkdir(exist_ok=True)
-        filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        file.save(filepath)
-        
-        try:
-            markdown_content = ""
-            
-            # Handle images with Gemini OCR
-            if is_image_file(filename):
-                markdown_content = ocr_image_with_gemini(filepath)
-                if not markdown_content:
-                    markdown_content = "**Note:** Image OCR service temporarily unavailable (quota exceeded). Please try again later or enable billing on your Google Cloud project."
-            else:
-                # Use MarkItDown for other file types
-                result = md.convert(filepath)
-                markdown_content = result.text_content
-                if not markdown_content or markdown_content.strip() == '':
-                    markdown_content = "*No extractable content found in this file.*"
-            
-            # Return first 2000 characters as preview
-            preview_text = markdown_content[:2000]
-            if len(markdown_content) > 2000:
-                preview_text += '\n\n... (content truncated for preview)'
-            
-            return jsonify({'preview': preview_text})
-        
-        finally:
-            # Clean up temp folder completely
-            cleanup_temp_folder()
-    
-    except Exception as e:
-        return jsonify({'error': f'Preview error: {str(e)}'}), 500
+    _, text = file_to_markdown()
+    out = text[:2000]
+    if len(text) > 2000:
+        out += '\n\n... (content truncated for preview)'
+    return jsonify({'preview': out})
+
+@app.route('/health')
+def health():
+    return jsonify(ok=True)
 
 
 if __name__ == '__main__':

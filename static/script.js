@@ -25,6 +25,8 @@
   ═══════════════════════════════════════════════ */
   let selectedFile = null;
   let previewMarkdown = '';
+  let maxBytes = 4 * 1024 * 1024;   // overwritten by /api/formats (max_mb)
+  let allowedExts = null;           // overwritten by /api/formats
 
   /* ═══════════════════════════════════════════════
      2. DOM REFERENCES
@@ -189,9 +191,46 @@
   /* ═══════════════════════════════════════════════
      5. FILE SELECTION HANDLING
   ═══════════════════════════════════════════════ */
+  function validateFile(file) {
+    const ext = getExtension(file.name);
+    if (allowedExts && !allowedExts.includes(ext)) {
+      return `".${ext || '?'}" files are not supported.`;
+    }
+    if (file.size > maxBytes) {
+      return `File is ${formatFileSize(file.size)}. Max is ${formatFileSize(maxBytes)}.`;
+    }
+    if (file.size === 0) {
+      return 'File is empty.';
+    }
+    return null;
+  }
+
+  /** Turn any failed response (JSON, plain text, HTML gateway page) into a message */
+  async function readError(response) {
+    if (response.status === 413) {
+      return `File too large (max ${formatFileSize(maxBytes)}).`;
+    }
+    if (response.status === 504) {
+      return 'Server timed out. Try a smaller file.';
+    }
+    try {
+      const data = await response.json();
+      if (data && data.error) return data.error;
+    } catch (_) { /* body was not JSON */ }
+    return `Server error (${response.status}). Please try again.`;
+  }
+
   function handleFileSelect(file) {
+    if (!file) return;
+
+    const problem = validateFile(file);
+    if (problem) {
+      fileInput.value = '';
+      showStatus(problem, 'error');
+      return;
+    }
+
     selectedFile = file;
-    if (!selectedFile) return;
 
     // Show dashboard
     uploadArea.closest('.upload-zone-section').style.display = 'none';
@@ -270,9 +309,9 @@
         }, 2500);
       } else {
         setProgress(0, '');
-        const error = await response.json();
+        const message = await readError(response);
         setFileStatus('error', 'Failed');
-        showStatus(error.error || 'Conversion failed. Please try again.', 'error');
+        showStatus(message, 'error');
       }
     } catch (err) {
       clearInterval(progressInterval);
@@ -321,9 +360,9 @@
       });
 
       clearInterval(progressInterval);
-      setProgress(100, 'Done!');
 
       if (response.ok) {
+        setProgress(100, 'Done!');
         const data = await response.json();
         previewMarkdown = data.preview || '';
 
@@ -331,13 +370,14 @@
         renderPreview(previewMarkdown);
         setFileStatus('ready', 'Ready');
       } else {
-        const error = await response.json();
+        const message = await readError(response);
+        setProgress(0, '');
         previewMarkdown = '';
         previewSkeleton.style.display = 'none';
         previewContent.style.display = 'block';
-        previewCode.textContent = `Error: ${error.error || 'Preview failed.'}`;
+        previewCode.textContent = `Error: ${message}`;
         setFileStatus('error', 'Preview failed');
-        showStatus(error.error || 'Preview failed.', 'error');
+        showStatus(message, 'error');
       }
     } catch (err) {
       clearInterval(progressInterval);
@@ -406,14 +446,26 @@
       const data = await response.json();
       const formats = data.formats || [];
 
-      // Update the static format badge sections with live data
-      // The HTML already has static category cards for the initial render.
-      // We just update them with the confirmed live set.
+      // Server is the single source of truth for limits and formats
+      if (formats.length) allowedExts = formats;
+      if (data.max_mb) maxBytes = data.max_mb * 1024 * 1024;
+
+      applyServerLimits(formats, data.max_mb);
       updateFormatBadges(formats);
     } catch (err) {
       console.warn('[MarkItUp] Could not load formats:', err.message);
       // Static HTML fallback is already in place — no action needed.
     }
+  }
+
+  function applyServerLimits(formats, maxMb) {
+    // File picker only offers what server accepts
+    if (formats.length) {
+      fileInput.setAttribute('accept', formats.map((e) => '.' + e).join(','));
+    }
+    // Replace hardcoded size claim in hero
+    const sizeEl = document.getElementById('maxSizeStat');
+    if (sizeEl && maxMb) sizeEl.textContent = `${maxMb}MB`;
   }
 
   function updateFormatBadges(formats) {
@@ -439,7 +491,10 @@
 
       // Filter to only what the server actually supports
       const activeExts = exts.filter((e) => formats.includes(e));
-      if (activeExts.length === 0) return;
+      if (activeExts.length === 0) {
+        categoryEl.style.display = 'none';   // server dropped this category
+        return;
+      }
 
       badgesEl.innerHTML = activeExts
         .map((e) => `<span class="format-badge">${e.toUpperCase()}</span>`)
