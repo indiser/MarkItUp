@@ -6,7 +6,6 @@ import io
 from markitdown import MarkItDown, StreamInfo
 from PIL import Image
 import numpy as np
-from rapidocr_onnxruntime import RapidOCR
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -27,14 +26,20 @@ ALLOWED_EXTENSIONS = {
     'html', 'htm', 'txt', 'epub', 'msg', 'zip',
 } | IMAGE_EXTENSIONS
 
-
-ocr_engine = RapidOCR()
+# Lazy load the RapidOCR
+_ocr = None
+def get_ocr():
+    global _ocr
+    if _ocr is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr = RapidOCR()
+    return _ocr
 
 def ocr_image_bytes(data):
     try:
         with Image.open(io.BytesIO(data)) as img:
             arr = np.array(img.convert('RGB'))
-        result, _ = ocr_engine(arr)
+        result, _ = get_ocr()(arr)
         if not result:
             return ''
         return '\n'.join(line[1] for line in result)
