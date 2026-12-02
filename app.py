@@ -68,22 +68,13 @@ def get_supported_formats():
     return sorted(ALLOWED_EXTENSIONS)
 
 def file_to_markdown():
-    """Read upload from request, return (stem, markdown). Raises ApiError."""
-    if get_ext(filename) == 'zip':
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                if sum(i.file_size for i in z.infolist()) > 100 * 1024 * 1024:
-                    raise ApiError('Archive too large when unpacked', 413)
-        except zipfile.BadZipFile:
-            raise ApiError('Invalid ZIP file', 400)
-    
     file = request.files.get('file')
     if not file or not file.filename:
         raise ApiError('No file selected', 400)
     if not allowed_file(file.filename):
         raise ApiError('File type not supported', 400)
 
-    filename = secure_filename(file.filename)
+    filename = secure_filename(file.filename)      # 1. set filename FIRST
     if not filename or '.' not in filename:
         raise ApiError('Invalid filename', 400)
 
@@ -91,7 +82,15 @@ def file_to_markdown():
     ext = '.' + get_ext(filename)
     data = file.read()
 
-    if is_image_file(filename):
+    if get_ext(filename) == 'zip':                 # 2. zip guard, after data
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if sum(i.file_size for i in z.infolist()) > 100 * 1024 * 1024:
+                    raise ApiError('Archive too large when unpacked', 413)
+        except zipfile.BadZipFile:
+            raise ApiError('Invalid ZIP file', 400)
+
+    if is_image_file(filename):                    # 3. then convert
         text = ocr_image_bytes(data)
     else:
         try:
